@@ -1,5 +1,4 @@
 (() => {
-  // The Cloudflare API token stays on the server; the browser only calls this app's API.
   const allowedStyles = ['Cinematic', 'Photorealistic', 'Anime', '3D cartoon', 'Illustration', 'Dreamlike'];
   let busy = false;
 
@@ -29,15 +28,57 @@
     const media = mode === 'video'
       ? `<video class="generated-media" src="${safeUrl}" controls autoplay loop playsinline></video>`
       : `<img class="generated-media" src="${safeUrl}" alt="${escapeHTML(prompt)}">`;
+    const editButton = mode === 'image' ? '<button class="button button-secondary result-edit">Edit / add more</button>' : '';
     const result = document.createElement('div');
     result.className = 'generation-result';
-    result.innerHTML = `<section class="generation-result-card"><header><div><span class="eyebrow">YOUR IDEA, BROUGHT TO LIFE</span><h2>Fresh from the studio.</h2></div><button class="result-close" aria-label="Close">×</button></header><div class="result-media">${media}</div><p class="result-prompt">${escapeHTML(prompt)}</p><div class="result-actions"><a class="button button-primary result-download" href="${safeUrl}" target="_blank" rel="noopener" download>Open / download <span>↗</span></a><button class="button button-secondary result-done">Back to studio</button></div><small class="result-note">${escapeHTML(style)} · ${mode === 'video' ? 'AI video' : 'AI image'} · Save a copy before the temporary result expires.</small></section>`;
+    result.innerHTML = `<section class="generation-result-card"><header><div><span class="eyebrow">YOUR IDEA, BROUGHT TO LIFE</span><h2>Fresh from the studio.</h2></div><button class="result-close" aria-label="Close">×</button></header><div class="result-media">${media}</div><p class="result-prompt">${escapeHTML(prompt)}</p><div class="result-actions"><a class="button button-primary result-download" href="${safeUrl}" target="_blank" rel="noopener" download>Open / download <span>↗</span></a>${editButton}<button class="button button-secondary result-done">Back to studio</button></div><small class="result-note">${escapeHTML(style)} · ${mode === 'video' ? 'AI video' : 'AI image'} · Save a copy before the temporary result expires.</small><div class="result-edit-panel" hidden><label for="result-edit-prompt">What would you like to change or add?</label><textarea id="result-edit-prompt" maxlength="600" placeholder="Add a moonlit sky, change the colors to teal, or add flowers in the foreground…"></textarea><div class="result-edit-actions"><button class="button button-primary result-edit-submit">Apply edit</button><button class="button button-secondary result-edit-cancel">Cancel</button></div></div></section>`;
     document.body.appendChild(result);
     result.querySelector('.result-close').addEventListener('click', () => result.remove());
     result.querySelector('.result-done').addEventListener('click', () => result.remove());
+    result.querySelector('.result-edit')?.addEventListener('click', () => {
+      const panel = result.querySelector('.result-edit-panel');
+      panel.hidden = !panel.hidden;
+      if (!panel.hidden) result.querySelector('#result-edit-prompt').focus();
+    });
+    result.querySelector('.result-edit-cancel')?.addEventListener('click', () => { result.querySelector('.result-edit-panel').hidden = true; });
+    result.querySelector('.result-edit-submit')?.addEventListener('click', () => editResult({ result, url, mode, prompt, style }));
     const old = JSON.parse(localStorage.getItem('dynamik-creations') || '[]');
     old.unshift({ url, mode, prompt, style, createdAt: new Date().toISOString() });
     localStorage.setItem('dynamik-creations', JSON.stringify(old.slice(0, 30)));
+  }
+  async function editResult(context) {
+    if (busy) return;
+    const { result, url, mode, style } = context;
+    const editPrompt = result.querySelector('#result-edit-prompt').value.trim();
+    const match = url.match(/^\/api\/generated\/([a-f0-9-]{36})$/i);
+    if (!match) { errorToast('This image is no longer available to edit. Generate it again first.'); return; }
+    if (editPrompt.length < 3) { result.querySelector('#result-edit-prompt').focus(); errorToast('Describe what you want to change or add.'); return; }
+    busy = true;
+    const loader = overlay('Updating your image…');
+    try {
+      const response = await fetch(`/api/generations/${encodeURIComponent(match[1])}/edit`, {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: editPrompt })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Could not edit the image.');
+      const updatedUrl = mediaUrl(data.output);
+      if (!updatedUrl.startsWith('/api/generated/')) throw new Error('The edited image did not return a usable link.');
+      const image = result.querySelector('.generated-media');
+      image.src = updatedUrl;
+      image.alt = editPrompt;
+      result.querySelector('.result-prompt').textContent = editPrompt;
+      result.querySelector('.result-edit-panel').hidden = true;
+      context.url = updatedUrl;
+      context.prompt = editPrompt;
+      const creations = JSON.parse(localStorage.getItem('dynamik-creations') || '[]');
+      const saved = creations.find(item => item.url === url);
+      if (saved) { saved.url = updatedUrl; saved.prompt = editPrompt; saved.style = style; localStorage.setItem('dynamik-creations', JSON.stringify(creations)); }
+      loader.remove();
+    } catch (error) {
+      loader.remove();
+      errorToast(error.message || 'Something went wrong while editing this image.');
+    } finally { busy = false; }
   }
   async function pollPrediction(id, mode, prompt, style, loader) {
     let delay = 1600;

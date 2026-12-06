@@ -35,10 +35,11 @@ app.use('/api', clientId);
 
 const createLimit = rateLimit({ windowMs: 30 * 60 * 1000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'You’ve reached the demo generation limit. Please try again later.' } });
 
-async function runCloudflareImage(prompt) {
+async function runCloudflareImage(prompt, sourceImage = null) {
   const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cloudflareAccountId)}/ai/run/${IMAGE_MODEL}`;
   const form = new FormData();
   form.append('prompt', prompt);
+  if (sourceImage) form.append('input_image_0', new Blob([sourceImage], { type: 'image/png' }), 'source.png');
   const response = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${cloudflareApiToken}` },
@@ -97,6 +98,28 @@ app.post('/api/generations', createLimit, async (req, res) => {
   }
 });
 
+app.post('/api/generations/:id/edit', createLimit, async (req, res) => {
+  if (!enabled || !cloudflareAccountId || !cloudflareApiToken) return res.status(503).json({ error: 'AI generation is not enabled on this server.' });
+  const { prompt } = req.body || {};
+  if (typeof prompt !== 'string' || prompt.trim().length < 3 || prompt.length > 600) return res.status(400).json({ error: 'Enter an edit instruction between 3 and 600 characters.' });
+  const id = req.params.id;
+  const item = generatedMedia.get(id);
+  if (!/^[a-f0-9-]{36}$/i.test(id) || !item || item.clientId !== req.dynamikClientId || item.expiresAt <= Date.now()) {
+    generatedMedia.delete(id);
+    return res.status(404).json({ error: 'This image is missing or its temporary result expired. Generate it again to edit.' });
+  }
+
+  try {
+    const edited = await runCloudflareImage(prompt.trim(), item.image);
+    item.image = edited;
+    item.expiresAt = Date.now() + MEDIA_TTL_MS;
+    res.json({ id, status: 'succeeded', output: `/api/generated/${id}` });
+  } catch (error) {
+    console.error('Cloudflare Workers AI image edit failed:', error.message);
+    res.status(502).json({ error: 'Could not edit this image. Try a simpler instruction or check the Cloudflare model and account.' });
+  }
+});
+
 app.get('/api/generations/:id', (req, res) => {
   if (!enabled || !cloudflareAccountId || !cloudflareApiToken) return res.status(503).json({ error: 'AI generation is not enabled on this server.' });
   const id = req.params.id;
@@ -115,7 +138,7 @@ app.get('/api/generated/:id', (req, res) => {
     generatedMedia.delete(id);
     return res.status(404).json({ error: 'Generated image not found or expired.' });
   }
-  res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff' });
+  res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
   res.send(item.image);
 });
 
