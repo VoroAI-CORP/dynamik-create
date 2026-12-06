@@ -4,38 +4,39 @@ Dynamik is a dark, purple-glow creative studio for AI image and video creation. 
 
 ## Run the app locally
 
-This app uses a Node.js server. Install Node.js 20 or newer. From PowerShell in the repository folder:
+Install Node.js 20 or newer. From PowerShell in the repository folder:
 
 ```powershell
 npm install
 ```
 
-Create a fal.ai account and API key from your fal.ai dashboard. Then create or edit `.env` beside `server.js`:
+In Cloudflare, find your Account ID and create an API token with permission to run Workers AI. Create or edit `.env` beside `server.js`:
 
 ```dotenv
-FAL_KEY=your_fal_api_key_here
+CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id
+CLOUDFLARE_API_TOKEN=your_cloudflare_api_token
 DYNAMIK_GENERATION_ENABLED=true
 PORT=3000
 NODE_ENV=development
 ```
 
-Replace the placeholder with your actual fal.ai key. Keep it private; never commit `.env` or put the key in frontend code. Start the server:
+Replace both placeholders with the values from your Cloudflare account. Keep `.env` private; never commit it or put the token in frontend code. Start the server:
 
 ```powershell
 npm start
 ```
 
-Open **http://localhost:3000**. Do not open `index.html` directly; AI generation needs the Node server. Check **http://localhost:3000/api/health**; generation is configured when `generationEnabled` is `true`.
+Open **http://localhost:3000**. Do not open `index.html` directly; generation needs the Node server. Check **http://localhost:3000/api/health**; generation is configured when `generationEnabled` is `true`.
 
 ## Generation providers
 
-Dynamik submits image requests to [fal-ai/flux/schnell](https://fal.ai/models/fal-ai/flux/schnell) and video requests to [bytedance/seedance-2.0/text-to-video](https://fal.ai/models/bytedance/seedance-2.0/text-to-video) using fal.ai's queue API. Model availability, account access, pricing, and input schemas can change; confirm them in fal.ai's dashboard before production. Video generation may take several minutes and can incur usage charges. The server keeps the fal.ai key private and limits generation requests in this demo.
+Dynamik uses Cloudflare Workers AI's `@cf/stabilityai/stable-diffusion-xl-base-1.0` model for text-to-image requests. Cloudflare Workers AI does not provide text-to-video generation in this integration; selecting video returns a clear unsupported message. The Workers AI free allowance and billing rules may change, so check Cloudflare's [current pricing documentation](https://developers.cloudflare.com/workers-ai/platform/pricing/) before use. This app does not intentionally enable overage billing; review Cloudflare account settings and usage limits yourself.
 
-Generated results are displayed in the browser and saved as links in that browser's local gallery. Provider output links may expire; download important results. This prototype does not store generated files durably.
+Generated images are temporarily held in server memory and served only to the browser that requested them. They expire after one hour and are lost if the server restarts. The browser gallery stores links, not durable image files.
 
 ## Important security / deployment notes
 
-The current signup/login and onboarding still use browser `localStorage`; they are a demo UI, **not secure production authentication**. The API adds a short-lived, HTTP-only browser identifier and rate limits generation, but this is not a substitute for real accounts, billing/quotas, moderation, durable storage, or a full authenticated backend. Before making generation publicly available, integrate trusted authentication and enforce user-level authorization and quotas server-side. Deploy the Node server (GitHub Pages cannot run this backend), configure `FAL_KEY` and `DYNAMIK_GENERATION_ENABLED=true` as private host environment variables, and use HTTPS.
+The current signup/login and onboarding still use browser `localStorage`; they are a demo UI, **not secure production authentication**. The API adds a short-lived, HTTP-only browser identifier and rate limits generation, but this is not a substitute for real accounts, billing/quotas, moderation, durable storage, or a full authenticated backend. Before making generation publicly available, integrate trusted authentication and enforce user-level authorization and quotas server-side. Deploy the Node server (GitHub Pages cannot run this backend), configure `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `DYNAMIK_GENERATION_ENABLED=true` as private host environment variables, and use HTTPS.
 
 ## Included screens
 

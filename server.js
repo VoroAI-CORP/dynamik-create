@@ -8,13 +8,13 @@ require('dotenv').config();
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
-const falKey = process.env.FAL_KEY;
+const cloudflareAccountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+const cloudflareApiToken = process.env.CLOUDFLARE_API_TOKEN;
 const enabled = process.env.DYNAMIK_GENERATION_ENABLED === 'true';
-const ownedRequests = new Map();
-const models = {
-  image: 'fal-ai/flux/schnell',
-  video: 'bytedance/seedance-2.0/text-to-video'
-};
+const generatedMedia = new Map();
+const IMAGE_MODEL = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
+const MEDIA_TTL_MS = 60 * 60 * 1000;
+const MAX_MEDIA_ITEMS = 80;
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -35,69 +35,68 @@ app.use('/api', clientId);
 
 const createLimit = rateLimit({ windowMs: 30 * 60 * 1000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'You’ve reached the demo generation limit. Please try again later.' } });
 
-async function falRequest(url, options = {}) {
+async function runCloudflareImage(prompt) {
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cloudflareAccountId)}/ai/run/${encodeURIComponent(IMAGE_MODEL)}`;
   const response = await fetch(url, {
-    ...options,
-    headers: { Authorization: `Key ${falKey}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
-    signal: AbortSignal.timeout(30_000)
+    method: 'POST',
+    headers: { Authorization: `Bearer ${cloudflareApiToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt }),
+    signal: AbortSignal.timeout(60_000)
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = typeof data.detail === 'string' ? data.detail : typeof data.error === 'string' ? data.error : typeof data.message === 'string' ? data.message : `fal.ai returned HTTP ${response.status}`;
+  if (!response.ok || data.success === false) {
+    const message = Array.isArray(data.errors) && data.errors[0]?.message ? data.errors[0].message : `Cloudflare Workers AI returned HTTP ${response.status}`;
     throw new Error(message);
   }
-  return data;
+  const encoded = data.result?.image;
+  if (typeof encoded !== 'string' || encoded.length < 100) throw new Error('Cloudflare did not return image data.');
+  return Buffer.from(encoded, 'base64');
 }
 
 app.post('/api/generations', createLimit, async (req, res) => {
-  if (!enabled) return res.status(503).json({ error: 'AI generation is not enabled yet. Set DYNAMIK_GENERATION_ENABLED=true in the server configuration.' });
-  if (!falKey) return res.status(503).json({ error: 'The server is missing its fal.ai API key (FAL_KEY).' });
+  if (!enabled) return res.status(503).json({ error: 'AI generation is not enabled. Set DYNAMIK_GENERATION_ENABLED=true in the server configuration.' });
+  if (!cloudflareAccountId || !cloudflareApiToken) return res.status(503).json({ error: 'The server needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN configured.' });
   const { prompt, mode, style = 'Cinematic' } = req.body || {};
   if (typeof prompt !== 'string' || prompt.trim().length < 3 || prompt.length > 600) return res.status(400).json({ error: 'Enter a prompt between 3 and 600 characters.' });
   if (!['image', 'video'].includes(mode)) return res.status(400).json({ error: 'Choose image or video generation.' });
+  if (mode === 'video') return res.status(501).json({ error: 'Cloudflare Workers AI currently supports image generation here, not text-to-video. Choose Image or connect a separate video provider.' });
   const safeStyle = ['Cinematic', 'Photorealistic', 'Anime', '3D cartoon', 'Illustration', 'Dreamlike'].includes(style) ? style : 'Cinematic';
-  const model = models[mode];
-  const input = { prompt: `${prompt.trim()}, ${safeStyle.toLowerCase()} style` };
 
   try {
-    const queued = await falRequest(`https://queue.fal.run/${model}`, { method: 'POST', body: JSON.stringify(input) });
-    if (typeof queued.request_id !== 'string' || !/^[\w-]{8,128}$/.test(queued.request_id)) throw new Error('fal.ai did not return a valid request ID.');
-    ownedRequests.set(queued.request_id, { clientId: req.dynamikClientId, model, mode });
-    res.status(202).json({ id: queued.request_id, status: 'processing', mode, prompt: prompt.trim(), style: safeStyle });
+    const image = await runCloudflareImage(`${prompt.trim()}, ${safeStyle.toLowerCase()} style`);
+    const id = crypto.randomUUID();
+    generatedMedia.set(id, { image, clientId: req.dynamikClientId, expiresAt: Date.now() + MEDIA_TTL_MS });
+    while (generatedMedia.size > MAX_MEDIA_ITEMS) generatedMedia.delete(generatedMedia.keys().next().value);
+    res.status(202).json({ id, status: 'processing', mode, prompt: prompt.trim(), style: safeStyle });
   } catch (error) {
-    console.error('fal.ai create request failed:', error.message);
-    res.status(502).json({ error: 'Could not start generation. Check your fal.ai key, account credits, and model availability.' });
+    console.error('Cloudflare Workers AI image generation failed:', error.message);
+    res.status(502).json({ error: 'Cloudflare could not generate the image. Check your account, API token permissions, free usage allowance, and model availability.' });
   }
 });
 
-app.get('/api/generations/:id', async (req, res) => {
-  if (!enabled || !falKey) return res.status(503).json({ error: 'AI generation is not enabled on this server.' });
-  const requestId = req.params.id;
-  const owned = ownedRequests.get(requestId);
-  if (!/^[\w-]{8,128}$/.test(requestId) || !owned || owned.clientId !== req.dynamikClientId) return res.status(404).json({ error: 'Generation not found.' });
-
-  const baseUrl = `https://queue.fal.run/${owned.model}/requests/${encodeURIComponent(requestId)}`;
-  try {
-    const status = await falRequest(`${baseUrl}/status`);
-    if (status.status === 'IN_QUEUE' || status.status === 'IN_PROGRESS') return res.json({ id: requestId, status: 'processing' });
-    if (status.status !== 'COMPLETED') {
-      ownedRequests.delete(requestId);
-      return res.json({ id: requestId, status: 'failed', error: 'The model could not complete this generation. Try a different prompt.' });
-    }
-
-    const result = await falRequest(baseUrl);
-    const media = owned.mode === 'video' ? result.video : Array.isArray(result.images) ? result.images[0] : null;
-    const url = typeof media === 'string' ? media : media?.url;
-    if (typeof url !== 'string' || !url.startsWith('https://')) throw new Error('fal.ai completed the request without a valid media URL.');
-    ownedRequests.delete(requestId);
-    res.json({ id: requestId, status: 'succeeded', output: url });
-  } catch (error) {
-    console.error('fal.ai poll request failed:', error.message);
-    res.status(502).json({ error: 'Could not check the generation status. Please retry.' });
+app.get('/api/generations/:id', (req, res) => {
+  if (!enabled || !cloudflareAccountId || !cloudflareApiToken) return res.status(503).json({ error: 'AI generation is not enabled on this server.' });
+  const id = req.params.id;
+  const item = generatedMedia.get(id);
+  if (!/^[a-f0-9-]{36}$/i.test(id) || !item || item.clientId !== req.dynamikClientId || item.expiresAt <= Date.now()) {
+    generatedMedia.delete(id);
+    return res.status(404).json({ error: 'Generation not found or its temporary result expired.' });
   }
+  res.json({ id, status: 'succeeded', output: `/api/generated/${id}` });
 });
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, generationEnabled: enabled && Boolean(falKey), provider: 'fal.ai' }));
+app.get('/api/generated/:id', (req, res) => {
+  const id = req.params.id;
+  const item = generatedMedia.get(id);
+  if (!/^[a-f0-9-]{36}$/i.test(id) || !item || item.clientId !== req.dynamikClientId || item.expiresAt <= Date.now()) {
+    generatedMedia.delete(id);
+    return res.status(404).json({ error: 'Generated image not found or expired.' });
+  }
+  res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff' });
+  res.send(item.image);
+});
+
+app.get('/api/health', (_req, res) => res.json({ ok: true, generationEnabled: enabled && Boolean(cloudflareAccountId && cloudflareApiToken), provider: 'Cloudflare Workers AI', videoGeneration: false }));
 app.use(express.static(path.join(__dirname)));
 app.get('/{*path}', (_req, res) => res.sendFile(path.join(__dirname, 'index.html')));
 app.listen(port, () => console.log(`Dynamik is running at http://localhost:${port}`));

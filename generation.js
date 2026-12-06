@@ -1,5 +1,5 @@
 (() => {
-  // The fal.ai API key stays on the server; the browser only calls this app's API.
+  // The Cloudflare API token stays on the server; the browser only calls this app's API.
   const allowedStyles = ['Cinematic', 'Photorealistic', 'Anime', '3D cartoon', 'Illustration', 'Dreamlike'];
   let busy = false;
 
@@ -31,7 +31,7 @@
       : `<img class="generated-media" src="${safeUrl}" alt="${escapeHTML(prompt)}">`;
     const result = document.createElement('div');
     result.className = 'generation-result';
-    result.innerHTML = `<section class="generation-result-card"><header><div><span class="eyebrow">YOUR IDEA, BROUGHT TO LIFE</span><h2>Fresh from the studio.</h2></div><button class="result-close" aria-label="Close">×</button></header><div class="result-media">${media}</div><p class="result-prompt">${escapeHTML(prompt)}</p><div class="result-actions"><a class="button button-primary result-download" href="${safeUrl}" target="_blank" rel="noopener" download>Open / download <span>↗</span></a><button class="button button-secondary result-done">Back to studio</button></div><small class="result-note">${escapeHTML(style)} · ${mode === 'video' ? 'AI video' : 'AI image'} · Save a copy before the provider’s temporary link expires.</small></section>`;
+    result.innerHTML = `<section class="generation-result-card"><header><div><span class="eyebrow">YOUR IDEA, BROUGHT TO LIFE</span><h2>Fresh from the studio.</h2></div><button class="result-close" aria-label="Close">×</button></header><div class="result-media">${media}</div><p class="result-prompt">${escapeHTML(prompt)}</p><div class="result-actions"><a class="button button-primary result-download" href="${safeUrl}" target="_blank" rel="noopener" download>Open / download <span>↗</span></a><button class="button button-secondary result-done">Back to studio</button></div><small class="result-note">${escapeHTML(style)} · ${mode === 'video' ? 'AI video' : 'AI image'} · Save a copy before the temporary result expires.</small></section>`;
     document.body.appendChild(result);
     result.querySelector('.result-close').addEventListener('click', () => result.remove());
     result.querySelector('.result-done').addEventListener('click', () => result.remove());
@@ -48,7 +48,8 @@
       if (!response.ok) throw new Error(data.error || 'Could not check the generation status.');
       if (data.status === 'succeeded') {
         const url = mediaUrl(data.output);
-        if (!url || !/^https:\/\//i.test(url)) throw new Error('The model finished but did not return a usable media link.');
+        const safeMediaUrl = /^https:\/\//i.test(url) || (url.startsWith('/') && !url.startsWith('//'));
+        if (!url || !safeMediaUrl) throw new Error('The model finished but did not return a usable media link.');
         loader.remove();
         showResult({ url, mode, prompt, style });
         return;
@@ -87,7 +88,6 @@
     } finally { busy = false; }
   }
 
-  // Show a brief branded loading transition when an existing user logs in.
   document.addEventListener('submit', event => {
     if (event.target.matches('#auth-form') && event.target.dataset.mode === 'login') {
       try { sessionStorage.setItem('dynamik-login-transition', String(Date.now())); } catch {}
