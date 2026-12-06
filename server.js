@@ -8,9 +8,13 @@ require('dotenv').config();
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
-const replicateToken = process.env.REPLICATE_API_TOKEN;
+const falKey = process.env.FAL_KEY;
 const enabled = process.env.DYNAMIK_GENERATION_ENABLED === 'true';
-const ownedPredictions = new Map();
+const ownedRequests = new Map();
+const models = {
+  image: 'fal-ai/flux/schnell',
+  video: 'bytedance/seedance-2.0/text-to-video'
+};
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -30,60 +34,70 @@ function clientId(req, res, next) {
 app.use('/api', clientId);
 
 const createLimit = rateLimit({ windowMs: 30 * 60 * 1000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'You’ve reached the demo generation limit. Please try again later.' } });
-const replicate = async (url, options = {}) => {
+
+async function falRequest(url, options = {}) {
   const response = await fetch(url, {
     ...options,
-    headers: { Authorization: `Bearer ${replicateToken}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
+    headers: { Authorization: `Key ${falKey}`, 'Content-Type': 'application/json', ...(options.headers || {}) },
     signal: AbortSignal.timeout(30_000)
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const message = typeof data.detail === 'string' ? data.detail : typeof data.title === 'string' ? data.title : 'The generation provider rejected the request.';
-    const error = new Error(message);
-    error.status = response.status;
-    throw error;
+    const message = typeof data.detail === 'string' ? data.detail : typeof data.error === 'string' ? data.error : typeof data.message === 'string' ? data.message : `fal.ai returned HTTP ${response.status}`;
+    throw new Error(message);
   }
   return data;
-};
+}
 
 app.post('/api/generations', createLimit, async (req, res) => {
-  if (!enabled) return res.status(503).json({ error: 'AI generation is not enabled yet. Configure the server’s Replicate API token and enable generation.' });
-  if (!replicateToken) return res.status(503).json({ error: 'The server is missing its Replicate API token.' });
-  const { prompt, mode, style = 'Cinematic', aspect = 'Landscape', duration = '5 seconds' } = req.body || {};
+  if (!enabled) return res.status(503).json({ error: 'AI generation is not enabled yet. Set DYNAMIK_GENERATION_ENABLED=true in the server configuration.' });
+  if (!falKey) return res.status(503).json({ error: 'The server is missing its fal.ai API key (FAL_KEY).' });
+  const { prompt, mode, style = 'Cinematic' } = req.body || {};
   if (typeof prompt !== 'string' || prompt.trim().length < 3 || prompt.length > 600) return res.status(400).json({ error: 'Enter a prompt between 3 and 600 characters.' });
   if (!['image', 'video'].includes(mode)) return res.status(400).json({ error: 'Choose image or video generation.' });
   const safeStyle = ['Cinematic', 'Photorealistic', 'Anime', '3D cartoon', 'Illustration', 'Dreamlike'].includes(style) ? style : 'Cinematic';
-  const stylePrompt = `${prompt.trim()}, ${safeStyle.toLowerCase()} style`;
-  const aspectRatio = ({ Landscape: '16:9', Square: '1:1', Portrait: '9:16' })[aspect] || (['16:9', '1:1', '9:16'].includes(aspect) ? aspect : '16:9');
-  const model = mode === 'image' ? 'black-forest-labs/flux-schnell' : 'lightricks/ltx-video';
-  const input = mode === 'image'
-    ? { prompt: stylePrompt, aspect_ratio: aspectRatio, num_outputs: 1, output_format: 'webp', output_quality: 85 }
-    : { prompt: stylePrompt, aspect_ratio: aspectRatio, duration: duration === '10 seconds' ? 10 : 5 };
+  const model = models[mode];
+  const input = { prompt: `${prompt.trim()}, ${safeStyle.toLowerCase()} style` };
+
   try {
-    const prediction = await replicate(`https://api.replicate.com/v1/models/${model}/predictions`, { method: 'POST', body: JSON.stringify({ input }) });
-    ownedPredictions.set(prediction.id, req.dynamikClientId);
-    res.status(202).json({ id: prediction.id, status: prediction.status, mode, prompt: prompt.trim(), style: safeStyle });
+    const queued = await falRequest(`https://queue.fal.run/${model}`, { method: 'POST', body: JSON.stringify(input) });
+    if (typeof queued.request_id !== 'string' || !/^[\w-]{8,128}$/.test(queued.request_id)) throw new Error('fal.ai did not return a valid request ID.');
+    ownedRequests.set(queued.request_id, { clientId: req.dynamikClientId, model, mode });
+    res.status(202).json({ id: queued.request_id, status: 'processing', mode, prompt: prompt.trim(), style: safeStyle });
   } catch (error) {
-    console.error('Replicate create prediction failed:', error.message);
-    res.status(502).json({ error: 'Could not start generation. Check the provider configuration and try again.' });
+    console.error('fal.ai create request failed:', error.message);
+    res.status(502).json({ error: 'Could not start generation. Check your fal.ai key, account credits, and model availability.' });
   }
 });
 
 app.get('/api/generations/:id', async (req, res) => {
-  if (!enabled || !replicateToken) return res.status(503).json({ error: 'AI generation is not enabled on this server.' });
-  const predictionId = req.params.id;
-  if (!/^[a-f0-9-]{20,}$/i.test(predictionId) || ownedPredictions.get(predictionId) !== req.dynamikClientId) return res.status(404).json({ error: 'Generation not found.' });
+  if (!enabled || !falKey) return res.status(503).json({ error: 'AI generation is not enabled on this server.' });
+  const requestId = req.params.id;
+  const owned = ownedRequests.get(requestId);
+  if (!/^[\w-]{8,128}$/.test(requestId) || !owned || owned.clientId !== req.dynamikClientId) return res.status(404).json({ error: 'Generation not found.' });
+
+  const baseUrl = `https://queue.fal.run/${owned.model}/requests/${encodeURIComponent(requestId)}`;
   try {
-    const prediction = await replicate(`https://api.replicate.com/v1/predictions/${encodeURIComponent(predictionId)}`);
-    res.json({ id: prediction.id, status: prediction.status, output: prediction.output || null, error: prediction.status === 'failed' ? 'The model could not complete this generation. Try a different prompt.' : undefined });
-    if (['succeeded', 'failed', 'canceled'].includes(prediction.status)) ownedPredictions.delete(predictionId);
+    const status = await falRequest(`${baseUrl}/status`);
+    if (status.status === 'IN_QUEUE' || status.status === 'IN_PROGRESS') return res.json({ id: requestId, status: 'processing' });
+    if (status.status !== 'COMPLETED') {
+      ownedRequests.delete(requestId);
+      return res.json({ id: requestId, status: 'failed', error: 'The model could not complete this generation. Try a different prompt.' });
+    }
+
+    const result = await falRequest(baseUrl);
+    const media = owned.mode === 'video' ? result.video : Array.isArray(result.images) ? result.images[0] : null;
+    const url = typeof media === 'string' ? media : media?.url;
+    if (typeof url !== 'string' || !url.startsWith('https://')) throw new Error('fal.ai completed the request without a valid media URL.');
+    ownedRequests.delete(requestId);
+    res.json({ id: requestId, status: 'succeeded', output: url });
   } catch (error) {
-    console.error('Replicate poll prediction failed:', error.message);
-    res.status(502).json({ error: 'Could not check generation status. Please retry.' });
+    console.error('fal.ai poll request failed:', error.message);
+    res.status(502).json({ error: 'Could not check the generation status. Please retry.' });
   }
 });
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, generationEnabled: enabled && Boolean(replicateToken) }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, generationEnabled: enabled && Boolean(falKey), provider: 'fal.ai' }));
 app.use(express.static(path.join(__dirname)));
-app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+app.get('/{*path}', (_req, res) => res.sendFile(path.join(__dirname, 'index.html')));
 app.listen(port, () => console.log(`Dynamik is running at http://localhost:${port}`));

@@ -1,7 +1,5 @@
 (() => {
-  const styleSheet = document.createElement('style');
-  styleSheet.textContent = '';
-  // Keep the API token on the server. This client only calls our same-origin API.
+  // The fal.ai API key stays on the server; the browser only calls this app's API.
   const allowedStyles = ['Cinematic', 'Photorealistic', 'Anime', '3D cartoon', 'Illustration', 'Dreamlike'];
   let busy = false;
 
@@ -27,12 +25,13 @@
     return '';
   }
   function showResult({ url, mode, prompt, style }) {
+    const safeUrl = escapeHTML(url);
     const media = mode === 'video'
-      ? `<video class="generated-media" src="${url}" controls autoplay loop playsinline></video>`
-      : `<img class="generated-media" src="${url}" alt="${escapeHTML(prompt)}">`;
+      ? `<video class="generated-media" src="${safeUrl}" controls autoplay loop playsinline></video>`
+      : `<img class="generated-media" src="${safeUrl}" alt="${escapeHTML(prompt)}">`;
     const result = document.createElement('div');
     result.className = 'generation-result';
-    result.innerHTML = `<section class="generation-result-card"><header><div><span class="eyebrow">YOUR IDEA, BROUGHT TO LIFE</span><h2>Fresh from the studio.</h2></div><button class="result-close" aria-label="Close">×</button></header><div class="result-media">${media}</div><p class="result-prompt">${escapeHTML(prompt)}</p><div class="result-actions"><a class="button button-primary result-download" href="${url}" target="_blank" rel="noopener" download>Open / download <span>↗</span></a><button class="button button-secondary result-done">Back to studio</button></div><small class="result-note">${escapeHTML(style)} · ${mode === 'video' ? 'AI video' : 'AI image'} · Save a copy before the provider’s temporary link expires.</small></section>`;
+    result.innerHTML = `<section class="generation-result-card"><header><div><span class="eyebrow">YOUR IDEA, BROUGHT TO LIFE</span><h2>Fresh from the studio.</h2></div><button class="result-close" aria-label="Close">×</button></header><div class="result-media">${media}</div><p class="result-prompt">${escapeHTML(prompt)}</p><div class="result-actions"><a class="button button-primary result-download" href="${safeUrl}" target="_blank" rel="noopener" download>Open / download <span>↗</span></a><button class="button button-secondary result-done">Back to studio</button></div><small class="result-note">${escapeHTML(style)} · ${mode === 'video' ? 'AI video' : 'AI image'} · Save a copy before the provider’s temporary link expires.</small></section>`;
     document.body.appendChild(result);
     result.querySelector('.result-close').addEventListener('click', () => result.remove());
     result.querySelector('.result-done').addEventListener('click', () => result.remove());
@@ -72,13 +71,12 @@
     const mode = document.querySelector('[data-mode].selected')?.dataset.mode || 'image';
     const styleSelect = form.querySelector('#style-select');
     const style = allowedStyles.includes(styleSelect?.value) ? styleSelect.value : 'Cinematic';
-    const aspect = form.querySelector('#aspect-select')?.value || 'Landscape';
     busy = true;
     const loader = overlay(mode === 'video' ? 'Preparing your video…' : 'Creating your image…');
     try {
       const response = await fetch('/api/generations', {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, mode, style, aspect, duration: aspect })
+        body: JSON.stringify({ prompt, mode, style })
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'Generation service is unavailable.');

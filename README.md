@@ -4,31 +4,38 @@ Dynamik is a dark, purple-glow creative studio for AI image and video creation. 
 
 ## Run the app locally
 
-This app now has a Node.js backend. Install Node.js 20 or newer, then in PowerShell from the repository folder:
+This app uses a Node.js server. Install Node.js 20 or newer. From PowerShell in the repository folder:
 
 ```powershell
 npm install
-Copy-Item .env.example .env
-notepad .env
 ```
 
-In `.env`, add a Replicate API token from your Replicate account and change `DYNAMIK_GENERATION_ENABLED=false` to `DYNAMIK_GENERATION_ENABLED=true`. Keep `.env` private; never commit or paste your provider token into frontend code or GitHub. Start the app:
+Create a fal.ai account and API key from your fal.ai dashboard. Then create or edit `.env` beside `server.js`:
+
+```dotenv
+FAL_KEY=your_fal_api_key_here
+DYNAMIK_GENERATION_ENABLED=true
+PORT=3000
+NODE_ENV=development
+```
+
+Replace the placeholder with your actual fal.ai key. Keep it private; never commit `.env` or put the key in frontend code. Start the server:
 
 ```powershell
 npm start
 ```
 
-Open **http://localhost:3000**. Do not use `start .\\index.html` for AI generation; opening the HTML as a file has no backend/API. The old local static-server instructions are not sufficient for generation.
+Open **http://localhost:3000**. Do not open `index.html` directly; AI generation needs the Node server. Check **http://localhost:3000/api/health**; generation is configured when `generationEnabled` is `true`.
 
 ## Generation providers
 
-The server submits prompts to Replicate, then polls the provider for completed results. The default allowlisted models are [FLUX Schnell](https://replicate.com/black-forest-labs/flux-schnell) for images and [LTX Video](https://replicate.com/lightricks/ltx-video) for videos. Model availability, account access, pricing, and input schemas can change; confirm them in the provider dashboard before production. Video generation may take several minutes and can incur provider charges. The demo limits generation requests by IP and never sends the provider token to the browser.
+Dynamik submits image requests to [fal-ai/flux/schnell](https://fal.ai/models/fal-ai/flux/schnell) and video requests to [bytedance/seedance-2.0/text-to-video](https://fal.ai/models/bytedance/seedance-2.0/text-to-video) using fal.ai's queue API. Model availability, account access, pricing, and input schemas can change; confirm them in fal.ai's dashboard before production. Video generation may take several minutes and can incur usage charges. The server keeps the fal.ai key private and limits generation requests in this demo.
 
 Generated results are displayed in the browser and saved as links in that browser's local gallery. Provider output links may expire; download important results. This prototype does not store generated files durably.
 
 ## Important security / deployment notes
 
-The current signup/login and onboarding still use browser `localStorage`; they are a demo UI, **not secure production authentication**. The API adds a short-lived, HTTP-only browser identifier and rate limits generation, but this is not a substitute for real accounts, billing/quotas, moderation, durable storage, or a full authenticated backend. Before making generation publicly available, integrate a trusted authentication provider and enforce user-level authorization and quotas server-side. Deploy the Node server (GitHub Pages cannot run this backend), configure `REPLICATE_API_TOKEN` and `DYNAMIK_GENERATION_ENABLED=true` as private host environment variables, and use HTTPS.
+The current signup/login and onboarding still use browser `localStorage`; they are a demo UI, **not secure production authentication**. The API adds a short-lived, HTTP-only browser identifier and rate limits generation, but this is not a substitute for real accounts, billing/quotas, moderation, durable storage, or a full authenticated backend. Before making generation publicly available, integrate trusted authentication and enforce user-level authorization and quotas server-side. Deploy the Node server (GitHub Pages cannot run this backend), configure `FAL_KEY` and `DYNAMIK_GENERATION_ENABLED=true` as private host environment variables, and use HTTPS.
 
 ## Included screens
 
