@@ -30,7 +30,7 @@ Open **http://localhost:3000**. Do not open `index.html` directly; generation ne
 
 ## Generation providers
 
-Dynamik uses Cloudflare Workers AI's `@cf/stabilityai/stable-diffusion-xl-base-1.0` model for text-to-image requests. Cloudflare Workers AI does not provide text-to-video generation in this integration; selecting video returns a clear unsupported message. The Workers AI free allowance and billing rules may change, so check Cloudflare's [current pricing documentation](https://developers.cloudflare.com/workers-ai/platform/pricing/) before use. This app does not intentionally enable overage billing; review Cloudflare account settings and usage limits yourself.
+Dynamik uses Cloudflare Workers AI's `@cf/black-forest-labs/flux-2-klein-9b` model for text-to-image requests. Cloudflare Workers AI does not provide text-to-video generation in this integration; selecting video returns a clear unsupported message. The Workers AI free allowance and billing rules may change, so check Cloudflare's [current pricing documentation](https://developers.cloudflare.com/workers-ai/platform/pricing/) before use. This app does not intentionally enable overage billing; review Cloudflare account settings and usage limits yourself.
 
 Generated images are temporarily held in server memory and served only to the browser that requested them. They expire after one hour and are lost if the server restarts. The browser gallery stores links, not durable image files.
 

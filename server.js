@@ -12,7 +12,7 @@ const cloudflareAccountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 const cloudflareApiToken = process.env.CLOUDFLARE_API_TOKEN;
 const enabled = process.env.DYNAMIK_GENERATION_ENABLED === 'true';
 const generatedMedia = new Map();
-const IMAGE_MODEL = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
+const IMAGE_MODEL = '@cf/black-forest-labs/flux-2-klein-9b';
 const MEDIA_TTL_MS = 60 * 60 * 1000;
 const MAX_MEDIA_ITEMS = 80;
 
@@ -36,12 +36,13 @@ app.use('/api', clientId);
 const createLimit = rateLimit({ windowMs: 30 * 60 * 1000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'You’ve reached the demo generation limit. Please try again later.' } });
 
 async function runCloudflareImage(prompt) {
-  // Model IDs contain path separators, so preserve them in the URL.
   const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cloudflareAccountId)}/ai/run/${IMAGE_MODEL}`;
+  const form = new FormData();
+  form.append('prompt', prompt);
   const response = await fetch(url, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${cloudflareApiToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt }),
+    headers: { Authorization: `Bearer ${cloudflareApiToken}` },
+    body: form,
     signal: AbortSignal.timeout(60_000)
   });
   const contentType = response.headers.get('content-type') || '';
@@ -57,7 +58,6 @@ async function runCloudflareImage(prompt) {
     throw new Error(message);
   }
 
-  // Workers AI image models return image bytes; handle JSON/base64 too for compatibility.
   if (contentType.startsWith('image/')) {
     const image = Buffer.from(await response.arrayBuffer());
     if (image.length < 100) throw new Error('Cloudflare returned an empty image.');
@@ -65,12 +65,15 @@ async function runCloudflareImage(prompt) {
   }
 
   const data = await response.json().catch(() => ({}));
-  const encoded = data.result?.image || data.result?.response;
+  let encoded = data.result?.image || data.result?.response || data.image;
   if (typeof encoded !== 'string' || encoded.length < 100) {
     const message = Array.isArray(data.errors) && data.errors[0]?.message ? data.errors[0].message : 'Cloudflare returned an unexpected image response.';
     throw new Error(message);
   }
-  return Buffer.from(encoded, 'base64');
+  encoded = encoded.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+  const image = Buffer.from(encoded, 'base64');
+  if (image.length < 100) throw new Error('Cloudflare returned invalid image data.');
+  return image;
 }
 
 app.post('/api/generations', createLimit, async (req, res) => {
