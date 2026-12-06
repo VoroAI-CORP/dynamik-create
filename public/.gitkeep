@@ -1,0 +1,1 @@
+This folder intentionally stays nearly empty: Firebase Hosting rewrites requests to the Express service on Cloud Run.
