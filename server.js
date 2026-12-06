@@ -36,20 +36,40 @@ app.use('/api', clientId);
 const createLimit = rateLimit({ windowMs: 30 * 60 * 1000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'You’ve reached the demo generation limit. Please try again later.' } });
 
 async function runCloudflareImage(prompt) {
-  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cloudflareAccountId)}/ai/run/${encodeURIComponent(IMAGE_MODEL)}`;
+  // Model IDs contain path separators, so preserve them in the URL.
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cloudflareAccountId)}/ai/run/${IMAGE_MODEL}`;
   const response = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${cloudflareApiToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt }),
     signal: AbortSignal.timeout(60_000)
   });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || data.success === false) {
-    const message = Array.isArray(data.errors) && data.errors[0]?.message ? data.errors[0].message : `Cloudflare Workers AI returned HTTP ${response.status}`;
+  const contentType = response.headers.get('content-type') || '';
+
+  if (!response.ok) {
+    const body = await response.text();
+    let message = `Cloudflare Workers AI returned HTTP ${response.status}`;
+    try {
+      const data = JSON.parse(body);
+      if (Array.isArray(data.errors) && data.errors[0]?.message) message = data.errors[0].message;
+      else if (typeof data.message === 'string') message = data.message;
+    } catch {}
     throw new Error(message);
   }
-  const encoded = data.result?.image;
-  if (typeof encoded !== 'string' || encoded.length < 100) throw new Error('Cloudflare did not return image data.');
+
+  // Workers AI image models return image bytes; handle JSON/base64 too for compatibility.
+  if (contentType.startsWith('image/')) {
+    const image = Buffer.from(await response.arrayBuffer());
+    if (image.length < 100) throw new Error('Cloudflare returned an empty image.');
+    return image;
+  }
+
+  const data = await response.json().catch(() => ({}));
+  const encoded = data.result?.image || data.result?.response;
+  if (typeof encoded !== 'string' || encoded.length < 100) {
+    const message = Array.isArray(data.errors) && data.errors[0]?.message ? data.errors[0].message : 'Cloudflare returned an unexpected image response.';
+    throw new Error(message);
+  }
   return Buffer.from(encoded, 'base64');
 }
 
